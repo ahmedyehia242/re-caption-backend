@@ -9,8 +9,8 @@ import traceback
 
 app = FastAPI()
 
-# Load model once at startup - using "medium" as a good balance for Railway
-model = WhisperModel("medium", device="cpu", compute_type="int8")
+# Load model once at startup - using "small" to fit in Railway's memory limits (approx 512MB-1GB)
+model = WhisperModel("small", device="cpu", compute_type="int8")
 
 def format_time(seconds):
     h = int(seconds // 3600)

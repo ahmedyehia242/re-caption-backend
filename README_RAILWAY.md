@@ -5,7 +5,9 @@
     *   `requirements.txt`: المكتبات المطلوبة.
 2.  **إعدادات ريل واي (Railway Settings):**
     *   اربط ريبوزيتوري جيت هب بـ Railway.
-    *   روح لتبويب **Variables** في ريل واي وضيف `OPENROUTER_API_KEY`.
+    *   روح لتبويب **Variables** في ريل واي وضيف:
+        *   `OPENROUTER_API_KEY`: مفتاح الأوبن راوتر.
+        *   `HF_TOKEN`: (اختياري) مفتاح Hugging Face عشان التحميل يبقى أسرع ومن غير تحذيرات.
     *   في تبويب **Settings**، اتأكد إن الـ **Start Command** هو:
         `uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}`
 3.  **توفير المساحة:** ريل واي هيسطب البيئة أوتوماتيك من الـ `requirements.txt`.
