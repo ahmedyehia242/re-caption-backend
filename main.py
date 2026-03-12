@@ -4,7 +4,8 @@ from faster_whisper import WhisperModel
 import os
 import json
 import tempfile
-import httpx
+from openai import OpenAI
+import httpx # Still useful for other needs
 import traceback
 
 app = FastAPI()
@@ -19,7 +20,7 @@ def format_time(seconds):
     ms = int((seconds - int(seconds)) * 1000)
     return f"{h:02}:{m:02}:{s:02},{ms:03}"
 
-def split_srt_by_words(segments, max_words=5):
+def split_srt_by_words(segments, max_words=1):
     srt_blocks = []
     idx = 1
     for seg in segments:
@@ -43,7 +44,7 @@ def split_srt_by_words(segments, max_words=5):
     return srt_blocks
 
 @app.post("/transcribe")
-async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form(5)):
+async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form(1)):
     # Create a temporary file to save the uploaded audio/video
     suffix = os.path.splitext(file.filename)[1] if file.filename else ".mp4"
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -60,60 +61,73 @@ async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form
             condition_on_previous_text=False
         )
         
-        blocks = split_srt_by_words(list(segments), max_words=words_per_caption)
+        # 1. First split into individual words for high precision
+        word_tokens = split_srt_by_words(list(segments), max_words=1)
         
-        if not blocks:
+        if not word_tokens:
             return JSONResponse(status_code=400, content={"success": False, "error": "No speech detected"})
 
-        # Prepare for OpenRouter Refinement
-        # We send a simplified version to save tokens and improve AI focus
-        ai_input = [{ "text": b["text"], "start": b["start"], "end": b["end"] } for b in blocks]
+        # 2. Group into larger blocks (e.g. 10 words) JUST for AI context
+        context_size = 10
+        ai_context_blocks = []
+        for i in range(0, len(word_tokens), context_size):
+            chunk = word_tokens[i:i+context_size]
+            ai_context_blocks.append({
+                "text": " ".join([w["text"] for w in chunk]),
+                "start": chunk[0]["start"],
+                "end": chunk[-1]["end"]
+            })
         
-        OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
-        if not OPENROUTER_API_KEY:
-             return JSONResponse(content={"success": True, "captions": blocks, "warning": "OPENROUTER_API_KEY missing, skipping refinement"})
+        PUTER_TOKEN = os.getenv("PUTER_TOKEN")
+        if not PUTER_TOKEN:
+             return JSONResponse(content={"success": True, "captions": word_tokens, "warning": "PUTER_TOKEN missing, skipping refinement"})
 
-        print("🛠️ Refining with OpenRouter (Gemini)...")
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-                    "Content-Type": "application/json"
-                },
-                json={
-                    "model": "google/gemini-2.0-flash-lite-001",
-                    "messages": [
-                        {
-                            "role": "system", 
-                            "content": "You are a professional Arabic linguistic editor. Fix spelling, hamzas (أ، إ), and typos in the provided JSON transcription. KEEP THE EXACT SAME JSON STRUCTURE AND TIMESTAMPS. Return ONLY the JSON array."
-                        },
-                        {"role": "user", "content": f"Correct this Arabic transcription JSON perfectly: {json.dumps(ai_input, ensure_ascii=False)}"}
-                    ],
-                    "temperature": 0.1
-                }
+        print(f"🛠️ Refining with Puter AI (gemini-3.1-pro-preview)...")
+        try:
+            client = OpenAI(
+                base_url="https://api.puter.com/puterai/openai/v1/",
+                api_key=PUTER_TOKEN,
             )
             
-            if response.status_code == 200:
-                refined_data = response.json()
-                content = refined_data['choices'][0]['message']['content'].strip()
-                if content.startswith("```"):
-                    content = content.replace("```json", "").replace("```", "").strip()
-                
-                try:
-                    refined_json = json.loads(content)
-                    # Sync refined text back to our blocks (to keep startMs/endMs)
-                    for i, refined_block in enumerate(refined_json):
-                        if i < len(blocks):
-                            blocks[i]["text"] = refined_block["text"]
+            prompt = f"Fix spelling and typos in this Arabic JSON. Return ONLY the JSON array: {json.dumps(ai_context_blocks, ensure_ascii=False)}"
+            
+            response = client.chat.completions.create(
+                model="gemini-3.1-pro-preview",
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1
+            )
+            
+            content = response.choices[0].message.content.strip()
+            if content.startswith("```"):
+                content = content.replace("```json", "").replace("```", "").strip()
+            
+            refined_blocks = json.loads(content)
+            final_word_tokens = []
+            
+            # 3. Distribute refined words back into individual word tokens
+            for i, refined_block in enumerate(refined_blocks):
+                if i < len(ai_context_blocks):
+                    refined_words = refined_block["text"].split()
+                    orig_start = ai_context_blocks[i]["start"]
+                    orig_end = ai_context_blocks[i]["end"]
+                    duration = max(0.1, orig_end - orig_start)
                     
-                    return JSONResponse(content={"success": True, "captions": blocks, "source": "ai"})
-                except Exception as parse_err:
-                    print(f"Failed to parse AI output: {content}")
-                    return JSONResponse(content={"success": True, "captions": blocks, "source": "whisper", "error": "AI parsing failed"})
-            else:
-                print(f"AI Error: {response.text}")
-                return JSONResponse(content={"success": True, "captions": blocks, "source": "whisper", "error": f"AI service error: {response.status_code}"})
+                    if refined_words:
+                        word_dur = duration / len(refined_words)
+                        for j, word in enumerate(refined_words):
+                            start = orig_start + (j * word_dur)
+                            final_word_tokens.append({
+                                "text": word,
+                                "start": start,
+                                "end": start + word_dur,
+                                "startMs": int(start * 1000),
+                                "endMs": int((start + word_dur) * 1000)
+                            })
+            
+            return JSONResponse(content={"success": True, "captions": final_word_tokens, "source": "ai"})
+        except Exception as ai_err:
+            print(f"AI Error: {str(ai_err)}")
+            return JSONResponse(content={"success": True, "captions": word_tokens, "source": "whisper", "error": f"AI service error: {str(ai_err)}"})
 
     except Exception as e:
         print(f"Error: {str(e)}")

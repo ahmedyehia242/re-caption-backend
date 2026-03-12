@@ -3,3 +3,4 @@ uvicorn
 faster-whisper
 httpx
 python-multipart
+openai
