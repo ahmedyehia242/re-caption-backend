@@ -67,16 +67,33 @@ async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form
         if not word_tokens:
             return JSONResponse(status_code=400, content={"success": False, "error": "No speech detected"})
 
-        # 2. Group into larger blocks (e.g. 10 words) JUST for AI context
-        context_size = 10
+        # 2. Group into larger blocks JUST for AI context, but BREAK at long pauses
+        # This ensures that if the AI merges/splits words, any interpolation doesn't drag across a silence.
         ai_context_blocks = []
-        for i in range(0, len(word_tokens), context_size):
-            chunk = word_tokens[i:i+context_size]
+        current_chunk = []
+        for w in word_tokens:
+            if not current_chunk:
+                current_chunk.append(w)
+            else:
+                pause_duration = w["start"] - current_chunk[-1]["end"]
+                # Break if chunk has >= 12 words OR there is a pause > 0.4 seconds
+                if len(current_chunk) >= 12 or pause_duration > 0.4:
+                    ai_context_blocks.append({
+                        "text": " ".join([cw["text"] for cw in current_chunk]),
+                        "start": current_chunk[0]["start"],
+                        "end": current_chunk[-1]["end"],
+                        "original_words": current_chunk
+                    })
+                    current_chunk = [w]
+                else:
+                    current_chunk.append(w)
+                    
+        if current_chunk:
             ai_context_blocks.append({
-                "text": " ".join([w["text"] for w in chunk]),
-                "start": chunk[0]["start"],
-                "end": chunk[-1]["end"],
-                "original_words": chunk
+                "text": " ".join([cw["text"] for cw in current_chunk]),
+                "start": current_chunk[0]["start"],
+                "end": current_chunk[-1]["end"],
+                "original_words": current_chunk
             })
         
         # Prepare a lightweight version of the blocks for the prompt (stripping out original_words to save AI tokens)
@@ -126,22 +143,24 @@ async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form
                                 "endMs": orig["endMs"]
                             })
                     else:
-                        # Fallback for mismatched lengths: distribute evenly across block
+                        # Fallback for mismatched lengths: Character-proportional distribution
+                        # Assigns more time to longer words, making highlighting feel 100% natural
                         orig_start = ai_context_blocks[i]["start"]
                         orig_end = ai_context_blocks[i]["end"]
-                        duration = max(0.1, orig_end - orig_start)
+                        total_duration = max(0.1, orig_end - orig_start)
+                        total_chars = sum(len(w) for w in refined_words)
                         
-                        if refined_words:
-                            word_dur = duration / len(refined_words)
-                            for j, word in enumerate(refined_words):
-                                start = orig_start + (j * word_dur)
-                                final_word_tokens.append({
-                                    "text": word,
-                                    "start": start,
-                                    "end": start + word_dur,
-                                    "startMs": int(start * 1000),
-                                    "endMs": int((start + word_dur) * 1000)
-                                })
+                        current_time = orig_start
+                        for w in refined_words:
+                            dur = (len(w) / max(1, total_chars)) * total_duration
+                            final_word_tokens.append({
+                                "text": w,
+                                "start": current_time,
+                                "end": current_time + dur,
+                                "startMs": int(current_time * 1000),
+                                "endMs": int((current_time + dur) * 1000)
+                            })
+                            current_time += dur
             
             return JSONResponse(content={"success": True, "captions": final_word_tokens, "source": "ai"})
         except Exception as ai_err:
