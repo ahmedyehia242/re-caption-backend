@@ -10,9 +10,9 @@ import traceback
 
 app = FastAPI()
 
-# Load model once at startup - using "small" as requested to fit in Railway
+# Load model once at startup - using "tiny" as requested to fit strict Railway memory limits
 # cpu_threads=2 limits parallel execution memory spikes
-model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=2)
+model = WhisperModel("tiny", device="cpu", compute_type="int8", cpu_threads=2)
 
 def format_time(seconds):
     h = int(seconds // 3600)
