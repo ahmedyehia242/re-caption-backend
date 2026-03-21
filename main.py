@@ -10,8 +10,9 @@ import traceback
 
 app = FastAPI()
 
-# Load model once at startup - using "tiny" to fit strict Railway memory limits (< 500MB)
-model = WhisperModel("tiny", device="cpu", compute_type="int8")
+# Load model once at startup - using "medium" but heavily optimizing RAM usage to try fitting in Railway
+# cpu_threads=2 limits parallel execution memory spikes
+model = WhisperModel("medium", device="cpu", compute_type="int8", cpu_threads=2)
 
 def format_time(seconds):
     h = int(seconds // 3600)
@@ -54,11 +55,15 @@ async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form
 
     try:
         print(f"⏳ Transcribing: {file.filename}")
+        # Extreme RAM optimization for 'medium': beam_size=1 reduces active memory heavily
+        # initial_prompt: dramatically improves base Whisper Arabic word detection & pronunciation matching
         segments, info = model.transcribe(
             tmp_path,
             word_timestamps=True,
             vad_filter=True,
-            condition_on_previous_text=False
+            condition_on_previous_text=False,
+            beam_size=1,
+            initial_prompt="هذا تسجيل صوتي بالمعنى الدقيق وباللغة العربية الفصحى أو العامية بوضوح."
         )
         
         # 1. First split into individual words for high precision
@@ -120,7 +125,7 @@ async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form
 {json.dumps(blocks_for_prompt, ensure_ascii=False)}"""
             
             response = client.chat.completions.create(
-                model="gemini-3-pro-preview",
+                model="gemini-3.1-pro-preview",
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1
             )
