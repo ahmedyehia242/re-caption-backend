@@ -110,10 +110,17 @@ async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form
                 api_key=PUTER_TOKEN,
             )
             
-            prompt = f"Fix spelling and typos in this Arabic JSON. Return ONLY the JSON array: {json.dumps(blocks_for_prompt, ensure_ascii=False)}"
+            prompt = f"""هذا ملف JSON يحتوي على تفريغ صوتي باللغة العربية مع التوقيت الزمني.
+مهمتك هي:
+1. تصحيح الأخطاء الإملائية واللغوية.
+2. إضافة أو تعديل الكلمات الناقصة لتكون الجمل صحيحة ومطابقة لما قيل في الصوت.
+3. الأهم: **يجب** الحفاظ على قيم 'start' و 'end' الزمنية كما هي تماماً دون تغيير لتتطابق مع الملف الأصلي.
+
+أرجع فقط مصفوفة الـ JSON الصالحة للاستخدام البرمجي بدون أي نصوص إضافية:
+{json.dumps(blocks_for_prompt, ensure_ascii=False)}"""
             
             response = client.chat.completions.create(
-                model="gemini-3.1-pro-preview",
+                model="gemini-3-pro-preview",
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1
             )
