@@ -75,8 +75,12 @@ async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form
             ai_context_blocks.append({
                 "text": " ".join([w["text"] for w in chunk]),
                 "start": chunk[0]["start"],
-                "end": chunk[-1]["end"]
+                "end": chunk[-1]["end"],
+                "original_words": chunk
             })
+        
+        # Prepare a lightweight version of the blocks for the prompt (stripping out original_words to save AI tokens)
+        blocks_for_prompt = [{"text": b["text"], "start": b["start"], "end": b["end"]} for b in ai_context_blocks]
         
         PUTER_TOKEN = os.getenv("PUTER_TOKEN")
         if not PUTER_TOKEN:
@@ -89,7 +93,7 @@ async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form
                 api_key=PUTER_TOKEN,
             )
             
-            prompt = f"Fix spelling and typos in this Arabic JSON. Return ONLY the JSON array: {json.dumps(ai_context_blocks, ensure_ascii=False)}"
+            prompt = f"Fix spelling and typos in this Arabic JSON. Return ONLY the JSON array: {json.dumps(blocks_for_prompt, ensure_ascii=False)}"
             
             response = client.chat.completions.create(
                 model="gemini-3.1-pro-preview",
@@ -104,25 +108,40 @@ async def transcribe(file: UploadFile = File(...), words_per_caption: int = Form
             refined_blocks = json.loads(content)
             final_word_tokens = []
             
-            # 3. Distribute refined words back into individual word tokens
+            # 3. Distribute refined words back into individual word tokens with precise timing
             for i, refined_block in enumerate(refined_blocks):
                 if i < len(ai_context_blocks):
                     refined_words = refined_block["text"].split()
-                    orig_start = ai_context_blocks[i]["start"]
-                    orig_end = ai_context_blocks[i]["end"]
-                    duration = max(0.1, orig_end - orig_start)
+                    original_words = ai_context_blocks[i]["original_words"]
                     
-                    if refined_words:
-                        word_dur = duration / len(refined_words)
+                    if len(refined_words) == len(original_words):
+                        # Fast path: 1-to-1 mapping, keep EXACT Whisper timings
                         for j, word in enumerate(refined_words):
-                            start = orig_start + (j * word_dur)
+                            orig = original_words[j]
                             final_word_tokens.append({
                                 "text": word,
-                                "start": start,
-                                "end": start + word_dur,
-                                "startMs": int(start * 1000),
-                                "endMs": int((start + word_dur) * 1000)
+                                "start": orig["start"],
+                                "end": orig["end"],
+                                "startMs": orig["startMs"],
+                                "endMs": orig["endMs"]
                             })
+                    else:
+                        # Fallback for mismatched lengths: distribute evenly across block
+                        orig_start = ai_context_blocks[i]["start"]
+                        orig_end = ai_context_blocks[i]["end"]
+                        duration = max(0.1, orig_end - orig_start)
+                        
+                        if refined_words:
+                            word_dur = duration / len(refined_words)
+                            for j, word in enumerate(refined_words):
+                                start = orig_start + (j * word_dur)
+                                final_word_tokens.append({
+                                    "text": word,
+                                    "start": start,
+                                    "end": start + word_dur,
+                                    "startMs": int(start * 1000),
+                                    "endMs": int((start + word_dur) * 1000)
+                                })
             
             return JSONResponse(content={"success": True, "captions": final_word_tokens, "source": "ai"})
         except Exception as ai_err:
